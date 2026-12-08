@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+}
+
+def releaseName = System.getenv("USB_BOOST_VERSION_NAME") ?: "1.0.0"
+if (releaseName.startsWith("v")) {
+    releaseName = releaseName.substring(1)
+}
+def releaseCode = (System.getenv("USB_BOOST_VERSION_CODE") ?: "1").toInteger()
+def releaseKeystore = System.getenv("USB_BOOST_KEYSTORE")
+
+android {
+    namespace 'dev.raccoond.usbboost'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'dev.raccoond.usbboost'
+        minSdk 26
+        targetSdk 35
+        versionCode releaseCode
+        versionName releaseName
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            if (releaseKeystore != null && !releaseKeystore.isEmpty()) {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv("USB_BOOST_STORE_PASSWORD")
+                keyAlias System.getenv("USB_BOOST_KEY_ALIAS")
+                keyPassword System.getenv("USB_BOOST_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (releaseKeystore != null && !releaseKeystore.isEmpty()) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+}
+
