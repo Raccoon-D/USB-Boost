@@ -35,6 +35,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
@@ -53,6 +55,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 public class MainActivity extends Activity {
     private static final String PREFS = "usb_boost";
@@ -61,8 +65,9 @@ public class MainActivity extends Activity {
     private static final int REQUEST_INSTALL_PERMISSION = 42;
     private static final String RELEASE_API =
             "https://api.github.com/repos/Raccoon-D/USB-Boost/releases/latest";
-    private static final String ACTIONS_BUILDS_URL =
-            "https://github.com/Raccoon-D/USB-Boost/actions/workflows/android.yml";
+    private static final String ACTIONS_RUNS_API =
+            "https://api.github.com/repos/Raccoon-D/USB-Boost/actions/runs"
+                    + "?branch=main&status=completed&per_page=10";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences preferences;
@@ -84,6 +89,7 @@ public class MainActivity extends Activity {
     private long lastTerminalLogAt;
     private int terminalFrame;
     private boolean checkingUpdate;
+    private volatile boolean extractingUpdate;
 
     private final Runnable refreshTask = new Runnable() {
         @Override
@@ -427,6 +433,7 @@ public class MainActivity extends Activity {
             lifetimeTotalView.setText("> ALL-TIME BLOCKED :: " + formatBytes(lifetimeBytes));
         }
         long speed = preferences.getLong("last_speed_bytes_per_second", -1L);
+        long responseLatency = preferences.getLong("last_network_latency_ms", -1L);
         long lastSpeedTestAt = preferences.getLong("last_speed_test_at", 0L);
         long testBytes = preferences.getLong("speed_test_bytes_total", 0L);
         if (lastSpeedTestAt == 0L) {
@@ -434,12 +441,13 @@ public class MainActivity extends Activity {
                     ? "ШВИДКІСТЬ: перший тест через 5 хв"
                     : "ШВИДКІСТЬ: увімкни фільтр для тесту");
         } else if (!preferences.getBoolean("last_speed_test_ok", false)) {
-            speedView.setText("ШВИДКІСТЬ: останній тест не вдався  ·  дані: "
-                    + formatBytes(testBytes));
+            speedView.setText("ШВИДКІСТЬ: тест не вдався  ·  відгук: "
+                    + (responseLatency >= 0 ? responseLatency + " ms" : "немає")
+                    + "  ·  дані: " + formatBytes(testBytes));
         } else {
             speedView.setText(String.format(Locale.getDefault(),
-                    "ЗАВАНТАЖЕННЯ: %.2f MB/s  ·  тестові дані: %s",
-                    speed / 1_000_000.0, formatBytes(testBytes)));
+                    "ЗАВАНТАЖЕННЯ: %.2f MB/s  ·  відгук: %d ms  ·  дані тесту: %s",
+                    speed / 1_000_000.0, responseLatency, formatBytes(testBytes)));
         }
         int selected = selectedPackages().size();
         selectionHint.setText(selected == 0
@@ -577,7 +585,9 @@ public class MainActivity extends Activity {
                 connection.setRequestProperty("User-Agent", "USB-Boost-Android");
                 int response = connection.getResponseCode();
                 if (response == 404) {
-                    runOnUiThread(this::showNoReleaseAvailable);
+                    connection.disconnect();
+                    connection = null;
+                    offerLatestTestBuild();
                     return;
                 }
                 if (response != HttpURLConnection.HTTP_OK) {
@@ -637,6 +647,102 @@ public class MainActivity extends Activity {
         }, "USBBoostUpdater").start();
     }
 
+    private void offerLatestTestBuild() {
+        try {
+            JSONArray runs = requestGithubJson(ACTIONS_RUNS_API).optJSONArray("workflow_runs");
+            JSONObject latest = null;
+            if (runs != null) {
+                for (int i = 0; i < runs.length(); i++) {
+                    JSONObject run = runs.optJSONObject(i);
+                    if (run == null || !"success".equals(run.optString("conclusion"))
+                            || !"main".equals(run.optString("head_branch"))) {
+                        continue;
+                    }
+                    if (latest == null || run.optInt("run_number")
+                            > latest.optInt("run_number")) {
+                        latest = run;
+                    }
+                }
+            }
+            if (latest == null) {
+                runOnUiThread(() -> showUpdateMessage(
+                        "Поки немає успішної тестової збірки для завантаження."));
+                return;
+            }
+
+            int buildNumber = latest.optInt("run_number", -1);
+            if (buildNumber <= BuildConfig.VERSION_CODE) {
+                runOnUiThread(() -> showUpdateMessage(
+                        "У тебе вже найновіша доступна тестова збірка."));
+                return;
+            }
+
+            long runId = latest.optLong("id", -1L);
+            if (runId < 0L) {
+                throw new IllegalStateException("GitHub returned an invalid build id.");
+            }
+            String artifactsUrl = "https://api.github.com/repos/Raccoon-D/USB-Boost/actions/runs/"
+                    + runId + "/artifacts";
+            JSONArray artifacts = requestGithubJson(artifactsUrl).optJSONArray("artifacts");
+            long artifactId = -1L;
+            if (artifacts != null) {
+                for (int i = 0; i < artifacts.length(); i++) {
+                    JSONObject artifact = artifacts.optJSONObject(i);
+                    if (artifact != null
+                            && "USB-Boost-debug".equals(artifact.optString("name"))
+                            && !artifact.optBoolean("expired", true)) {
+                        artifactId = artifact.optLong("id", -1L);
+                        break;
+                    }
+                }
+            }
+            if (artifactId < 0L) {
+                runOnUiThread(() -> showUpdateMessage(
+                        "Знайшов збірку, але її APK уже недоступний. Запусти нову збірку."));
+                return;
+            }
+
+            long finalArtifactId = artifactId;
+            runOnUiThread(() -> new AlertDialog.Builder(this)
+                    .setTitle("Тестова збірка #" + buildNumber)
+                    .setMessage("Завантажити APK цієї збірки та відкрити встановлення Android?")
+                    .setNegativeButton("Пізніше", null)
+                    .setPositiveButton("Завантажити", (dialog, which) ->
+                            enqueueArtifactUpdate(finalArtifactId, buildNumber))
+                    .show());
+        } catch (Exception exception) {
+            runOnUiThread(() -> showUpdateMessage(
+                    "Не вдалося знайти APK. Перевір інтернет і спробуй ще раз."));
+        }
+    }
+
+    private JSONObject requestGithubJson(String address) throws Exception {
+        HttpURLConnection request = (HttpURLConnection) new URL(address).openConnection();
+        request.setRequestMethod("GET");
+        request.setConnectTimeout(8000);
+        request.setReadTimeout(8000);
+        request.setRequestProperty("Accept", "application/vnd.github+json");
+        request.setRequestProperty("User-Agent", "USB-Boost-Android");
+        try {
+            int response = request.getResponseCode();
+            if (response != HttpURLConnection.HTTP_OK) {
+                throw new IllegalStateException("GitHub responded with " + response);
+            }
+            StringBuilder body = new StringBuilder();
+            try (InputStream stream = request.getInputStream();
+                 BufferedReader reader = new BufferedReader(
+                         new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    body.append(line);
+                }
+            }
+            return new JSONObject(body.toString());
+        } finally {
+            request.disconnect();
+        }
+    }
+
     private void enqueueUpdate(String apkUrl, String tag) {
         Uri uri = Uri.parse(apkUrl);
         if (!"https".equals(uri.getScheme())
@@ -662,6 +768,8 @@ public class MainActivity extends Activity {
             long id = manager.enqueue(request);
             preferences.edit()
                     .putLong("update_download_id", id)
+                    .putBoolean("update_download_is_artifact", false)
+                    .putBoolean("update_artifact_ready", false)
                     .putBoolean("update_installer_opened", false)
                     .putBoolean("waiting_install_permission", false)
                     .apply();
@@ -669,6 +777,43 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_LONG).show();
         } catch (Exception exception) {
             showUpdateMessage("Не вдалося почати завантаження APK.");
+        }
+    }
+
+    private void enqueueArtifactUpdate(long artifactId, int buildNumber) {
+        Uri uri = Uri.parse("https://api.github.com/repos/Raccoon-D/USB-Boost/actions/artifacts/"
+                + artifactId + "/zip");
+        if (!"https".equals(uri.getScheme()) || !"api.github.com".equals(uri.getHost())
+                || !uri.getPath().startsWith("/repos/Raccoon-D/USB-Boost/actions/artifacts/")) {
+            showUpdateMessage("Посилання на тестову збірку не пройшло перевірку.");
+            return;
+        }
+        try {
+            DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            DownloadManager.Request request = new DownloadManager.Request(uri);
+            request.setTitle("USB Boost — збірка #" + buildNumber);
+            request.setDescription("Завантаження APK для встановлення");
+            request.setMimeType("application/zip");
+            request.addRequestHeader("Accept", "application/vnd.github+json");
+            request.addRequestHeader("User-Agent", "USB-Boost-Android");
+            request.setAllowedOverMetered(true);
+            request.setAllowedOverRoaming(false);
+            request.setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS,
+                    "usb-boost-build-" + buildNumber + ".zip");
+            long id = manager.enqueue(request);
+            preferences.edit()
+                    .putLong("update_download_id", id)
+                    .putBoolean("update_download_is_artifact", true)
+                    .putBoolean("update_artifact_ready", false)
+                    .putBoolean("update_installer_opened", false)
+                    .putBoolean("waiting_install_permission", false)
+                    .apply();
+            Toast.makeText(this, "Завантажую збірку. Після цього відкриється встановлення.",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception exception) {
+            showUpdateMessage("Не вдалося почати завантаження тестової збірки.");
         }
     }
 
@@ -685,13 +830,101 @@ public class MainActivity extends Activity {
             }
             int status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
             if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                attemptInstall(id);
+                if (preferences.getBoolean("update_download_is_artifact", false)) {
+                    if (preferences.getBoolean("update_artifact_ready", false)) {
+                        attemptInstall(id);
+                    } else {
+                        extractDownloadedArtifact(id);
+                    }
+                } else {
+                    attemptInstall(id);
+                }
             } else if (status == DownloadManager.STATUS_FAILED) {
-                preferences.edit().putLong("update_download_id", -1L).apply();
-                Toast.makeText(this, "Завантаження APK не вдалося.", Toast.LENGTH_LONG).show();
+                clearPendingUpdate();
+                Toast.makeText(this, "Завантаження оновлення не вдалося.",
+                        Toast.LENGTH_LONG).show();
             }
         } catch (Exception ignored) {
         }
+    }
+
+    private void extractDownloadedArtifact(long id) {
+        if (extractingUpdate) {
+            return;
+        }
+        extractingUpdate = true;
+        new Thread(() -> {
+            File temporaryApk = new File(getFilesDir(), "usb-boost-update.apk.tmp");
+            File updateApk = new File(getFilesDir(), "usb-boost-update.apk");
+            boolean extracted = false;
+            try {
+                DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                Uri archive = manager.getUriForDownloadedFile(id);
+                if (archive == null) {
+                    throw new IllegalStateException("Downloaded archive is missing.");
+                }
+                try (InputStream source = getContentResolver().openInputStream(archive);
+                     ZipInputStream zip = new ZipInputStream(source)) {
+                    if (source == null) {
+                        throw new IllegalStateException("Downloaded archive cannot be opened.");
+                    }
+                    ZipEntry entry;
+                    byte[] buffer = new byte[16 * 1024];
+                    while ((entry = zip.getNextEntry()) != null) {
+                        String name = entry.getName();
+                        if (!entry.isDirectory() && name != null
+                                && name.substring(name.lastIndexOf('/') + 1)
+                                        .equals("app-debug.apk")) {
+                            long total = 0L;
+                            try (FileOutputStream output = new FileOutputStream(temporaryApk)) {
+                                int count;
+                                while ((count = zip.read(buffer)) != -1) {
+                                    total += count;
+                                    if (total > 100L * 1024L * 1024L) {
+                                        throw new IllegalStateException("APK is too large.");
+                                    }
+                                    output.write(buffer, 0, count);
+                                }
+                            }
+                            if (total == 0L || (updateApk.exists() && !updateApk.delete())
+                                    || !temporaryApk.renameTo(updateApk)) {
+                                throw new IllegalStateException("APK extraction failed.");
+                            }
+                            extracted = true;
+                            break;
+                        }
+                        zip.closeEntry();
+                    }
+                }
+                if (!extracted) {
+                    throw new IllegalStateException("APK was not found in the build archive.");
+                }
+                preferences.edit().putBoolean("update_artifact_ready", true).apply();
+                runOnUiThread(() -> {
+                    extractingUpdate = false;
+                    Toast.makeText(this, "APK завантажено. Відкриваю встановлення.",
+                            Toast.LENGTH_SHORT).show();
+                    attemptInstall(id);
+                });
+            } catch (Exception exception) {
+                temporaryApk.delete();
+                clearPendingUpdate();
+                runOnUiThread(() -> {
+                    extractingUpdate = false;
+                    showUpdateMessage("Не вдалося підготувати APK із завантаженої збірки.");
+                });
+            }
+        }, "USBBoostArtifactExtractor").start();
+    }
+
+    private void clearPendingUpdate() {
+        preferences.edit()
+                .putLong("update_download_id", -1L)
+                .putBoolean("update_download_is_artifact", false)
+                .putBoolean("update_artifact_ready", false)
+                .putBoolean("update_installer_opened", false)
+                .putBoolean("waiting_install_permission", false)
+                .apply();
     }
 
     private void attemptInstall(long id) {
@@ -708,13 +941,21 @@ public class MainActivity extends Activity {
             startActivityForResult(settings, REQUEST_INSTALL_PERMISSION);
             return;
         }
-        DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-        Uri apk = manager.getUriForDownloadedFile(id);
+        Uri apk;
+        if (preferences.getBoolean("update_download_is_artifact", false)) {
+            if (!preferences.getBoolean("update_artifact_ready", false)) {
+                return;
+            }
+            apk = ApkFileProvider.getUpdateUri(this);
+        } else {
+            DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            apk = manager.getUriForDownloadedFile(id);
+        }
         if (apk == null) {
             return;
         }
         Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE);
-        install.setData(apk);
+        install.setDataAndType(apk, "application/vnd.android.package-archive");
         install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             preferences.edit().putBoolean("update_installer_opened", true).apply();
@@ -757,24 +998,6 @@ public class MainActivity extends Activity {
                 .setTitle("USB Boost")
                 .setMessage(message)
                 .setPositiveButton("Гаразд", null)
-                .show();
-    }
-
-    private void showNoReleaseAvailable() {
-        new AlertDialog.Builder(this)
-                .setTitle("Релізу поки немає")
-                .setMessage("Тестовий APK можна завантажити зі сторінки збірок GitHub. "
-                        + "Обери останню успішну збірку, відкрий Artifacts і завантаж "
-                        + "USB-Boost-debug.zip. Після розпакування відкрий APK-файл.")
-                .setNegativeButton("Закрити", null)
-                .setPositiveButton("Відкрити збірки", (dialog, which) -> {
-                    Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(ACTIONS_BUILDS_URL));
-                    try {
-                        startActivity(browser);
-                    } catch (Exception exception) {
-                        showUpdateMessage("Не вдалося відкрити сторінку збірок.");
-                    }
-                })
                 .show();
     }
 

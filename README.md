@@ -15,15 +15,17 @@ USB Boost is an Android app that can block internet access for apps selected on 
 - Runs a 250,000-byte download check every five minutes while the filter is active.
 - Plays the phone's notification sound when a speed check measures 5–10 MB/s, then shows a quiet reminder five seconds later; the alert links to airplane mode settings.
 - Offers a shortcut to Android's wireless settings for USB tethering.
-- Checks the public GitHub Releases page and can open Android's APK installer for a newer release.
+- Checks GitHub Releases first. If no release exists, it finds the newest successful Actions build, downloads its artifact, extracts the APK, and opens Android's installer.
 - Uses a dark interface with green status text.
 
 The charts and byte counter report packet data observed by the filter. They are estimates of traffic discarded for selected phone apps, not a measurement of exact mobile data saved.
 The speed check uses Cloudflare's public download measurement endpoint. At 250 KB every five minutes, continuous use can consume about 72 MB of mobile data per day.
+The displayed response time measures the HTTPS request through the server's first response; it is not an ICMP ping or a packet-loss measurement.
 
 ## Limits to know
 
 This app cannot increase the speed of a mobile tower or change a carrier data plan. Blocking background apps can reduce competition for the phone's connection, but it cannot fix an overloaded carrier network. The speed check now measures the response body after the connection is established; it improves the estimate, not the connection itself.
+The firewall intentionally discards packets from apps you select. It is not a traffic-forwarding accelerator and cannot guarantee zero packet loss or reduce latency on the mobile carrier's network.
 
 Android's local VPN filter applies to the selected apps on the phone. USB tethering is managed by Android system components, so this app does not promise that computer traffic will bypass the filter on every phone. Test USB tethering on your own device before relying on it. Android permits one active VPN at a time; starting USB Boost may stop another VPN.
 
@@ -32,7 +34,8 @@ The app also cannot switch airplane mode. When a speed check reaches 5–10 MB/s
 
 ## Build
 
-The GitHub Actions workflow builds a debug APK on pushes to main and stores it as a workflow artifact. Release tags build a signed APK and publish it as usb-boost.apk.
+The GitHub Actions workflow builds a debug APK on pushes to main and stores it as a workflow artifact. When there is no GitHub Release, the in-app update button downloads that artifact directly. Release tags build a signed APK and publish it as usb-boost.apk.
+Each Actions debug build may have a different signing certificate. Android can refuse to install it over a build signed with another key. For reliable in-place updates, configure the private release signing key described below and install signed releases; never put that private key in the public repository.
 
 The project uses Android Gradle Plugin 9.5.3 and Gradle 9.6.0. Android's official compatibility table lists Gradle 9.6.0 as the minimum for AGP 9.5.
 

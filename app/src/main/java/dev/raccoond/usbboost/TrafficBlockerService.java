@@ -66,7 +66,7 @@ public class TrafficBlockerService extends VpnService {
             if (manager != null) {
                 manager.notify(NOTIFICATION_ID, buildRunningNotification());
             }
-            mainHandler.postDelayed(this, 1800L);
+            mainHandler.postDelayed(this, 3000L);
         }
     };
 
@@ -280,6 +280,7 @@ public class TrafficBlockerService extends VpnService {
     private void runSpeedTest() {
         HttpURLConnection connection = null;
         long received = 0L;
+        long responseLatencyMs = -1L;
         try {
             URL url = new URL("https://speed.cloudflare.com/__down?bytes=250000");
             connection = (HttpURLConnection) url.openConnection();
@@ -289,7 +290,11 @@ public class TrafficBlockerService extends VpnService {
             connection.setUseCaches(false);
             connection.setRequestProperty("User-Agent", "USB-Boost-Android");
             connection.setRequestProperty("Accept-Encoding", "identity");
-            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
+            long requestStartedAt = System.nanoTime();
+            int responseCode = connection.getResponseCode();
+            responseLatencyMs = Math.max(0L,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartedAt));
+            if (responseCode != HttpURLConnection.HTTP_OK) {
                 throw new IllegalStateException("Speed test endpoint did not return 200.");
             }
             long start = System.nanoTime();
@@ -304,6 +309,7 @@ public class TrafficBlockerService extends VpnService {
             long bytesPerSecond = (long) (received * 1_000_000_000.0 / elapsedNanos);
             preferences.edit()
                     .putLong("last_speed_bytes_per_second", bytesPerSecond)
+                    .putLong("last_network_latency_ms", responseLatencyMs)
                     .putLong("last_speed_test_at", System.currentTimeMillis())
                     .putLong("speed_test_bytes_total",
                             preferences.getLong("speed_test_bytes_total", 0L) + received)
@@ -315,6 +321,7 @@ public class TrafficBlockerService extends VpnService {
             }
         } catch (Exception exception) {
             preferences.edit()
+                    .putLong("last_network_latency_ms", responseLatencyMs)
                     .putLong("last_speed_test_at", System.currentTimeMillis())
                     .putLong("speed_test_bytes_total",
                             preferences.getLong("speed_test_bytes_total", 0L) + received)
