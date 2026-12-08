@@ -1,0 +1,78 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.6.0"
+
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build debug APK
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Upload debug APK
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: actions/upload-artifact@v4
+        with:
+          name: USB-Boost-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Check release signing secrets and decode key
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.USB_BOOST_KEYSTORE_BASE64 }}
+          USB_BOOST_STORE_PASSWORD: ${{ secrets.USB_BOOST_STORE_PASSWORD }}
+          USB_BOOST_KEY_ALIAS: ${{ secrets.USB_BOOST_KEY_ALIAS }}
+          USB_BOOST_KEY_PASSWORD: ${{ secrets.USB_BOOST_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$USB_BOOST_STORE_PASSWORD" ] || [ -z "$USB_BOOST_KEY_ALIAS" ] || [ -z "$USB_BOOST_KEY_PASSWORD" ]; then
+            echo "::error::Add all USB Boost signing secrets before publishing a release tag."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/usb-boost-release.jks"
+
+      - name: Build signed release APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          USB_BOOST_KEYSTORE: ${{ runner.temp }}/usb-boost-release.jks
+          USB_BOOST_STORE_PASSWORD: ${{ secrets.USB_BOOST_STORE_PASSWORD }}
+          USB_BOOST_KEY_ALIAS: ${{ secrets.USB_BOOST_KEY_ALIAS }}
+          USB_BOOST_KEY_PASSWORD: ${{ secrets.USB_BOOST_KEY_PASSWORD }}
+          USB_BOOST_VERSION_NAME: ${{ github.ref_name }}
+          USB_BOOST_VERSION_CODE: ${{ github.run_number }}
+        run: gradle --no-daemon :app:assembleRelease
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk usb-boost.apk
+          gh release create "$GITHUB_REF_NAME" usb-boost.apk \
+            --title "USB Boost $GITHUB_REF_NAME" \
+            --notes "Signed Android installer for USB Boost."
+
