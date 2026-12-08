@@ -120,7 +120,10 @@ public class MainActivity extends Activity {
 
         if (preferences.getBoolean("waiting_install_permission", false)
                 && canInstallPackages()) {
-            preferences.edit().putBoolean("waiting_install_permission", false).apply();
+            preferences.edit()
+                    .putBoolean("waiting_install_permission", false)
+                    .putBoolean("update_install_permission_denied", false)
+                    .apply();
             attemptInstall(preferences.getLong("update_download_id", -1L));
         }
     }
@@ -407,10 +410,17 @@ public class MainActivity extends Activity {
                         .show();
             }
         } else if (requestCode == REQUEST_INSTALL_PERMISSION) {
-            preferences.edit().putBoolean("waiting_install_permission", false).apply();
             if (canInstallPackages()) {
+                preferences.edit()
+                        .putBoolean("waiting_install_permission", false)
+                        .putBoolean("update_install_permission_denied", false)
+                        .apply();
                 attemptInstall(preferences.getLong("update_download_id", -1L));
             } else {
+                preferences.edit()
+                        .putBoolean("waiting_install_permission", false)
+                        .putBoolean("update_install_permission_denied", true)
+                        .apply();
                 Toast.makeText(this, "Дозволь встановлення для USB Boost у налаштуваннях.",
                         Toast.LENGTH_LONG).show();
             }
@@ -772,6 +782,7 @@ public class MainActivity extends Activity {
                     .putBoolean("update_artifact_ready", false)
                     .putBoolean("update_installer_opened", false)
                     .putBoolean("waiting_install_permission", false)
+                    .putBoolean("update_install_permission_denied", false)
                     .apply();
             Toast.makeText(this, "Завантажую APK. Залиш USB Boost відкритим.",
                     Toast.LENGTH_LONG).show();
@@ -809,6 +820,7 @@ public class MainActivity extends Activity {
                     .putBoolean("update_artifact_ready", false)
                     .putBoolean("update_installer_opened", false)
                     .putBoolean("waiting_install_permission", false)
+                    .putBoolean("update_install_permission_denied", false)
                     .apply();
             Toast.makeText(this, "Завантажую збірку. Після цього відкриється встановлення.",
                     Toast.LENGTH_LONG).show();
@@ -820,7 +832,8 @@ public class MainActivity extends Activity {
     private void checkPendingDownload() {
         long id = preferences.getLong("update_download_id", -1L);
         if (id < 0 || preferences.getBoolean("update_installer_opened", false)
-                || preferences.getBoolean("waiting_install_permission", false)) {
+                || preferences.getBoolean("waiting_install_permission", false)
+                || preferences.getBoolean("update_install_permission_denied", false)) {
             return;
         }
         DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
@@ -924,6 +937,7 @@ public class MainActivity extends Activity {
                 .putBoolean("update_artifact_ready", false)
                 .putBoolean("update_installer_opened", false)
                 .putBoolean("waiting_install_permission", false)
+                .putBoolean("update_install_permission_denied", false)
                 .apply();
     }
 
@@ -932,7 +946,8 @@ public class MainActivity extends Activity {
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canInstallPackages()) {
-            if (preferences.getBoolean("waiting_install_permission", false)) {
+            if (preferences.getBoolean("waiting_install_permission", false)
+                    || preferences.getBoolean("update_install_permission_denied", false)) {
                 return;
             }
             preferences.edit().putBoolean("waiting_install_permission", true).apply();
