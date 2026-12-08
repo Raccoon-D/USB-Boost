@@ -5,13 +5,19 @@ USB Boost is an Android app that can block internet access for apps selected on 
 ## What this first version does
 
 - Shows launchable apps installed on the phone.
+- Selects every shown app with one button; system components without a launcher are not included.
 - Uses Android's local VPN permission to discard network packets from apps you select.
 - Leaves unselected apps outside the filter.
 - Shows the number of packet bytes intercepted by the filter.
+- Shows a rolling five-minute graph of blocked traffic.
+- Runs a 250,000-byte download check every five minutes while the filter is active.
+- Plays the phone's notification sound when a speed check measures 5–10 MB/s, then shows a quiet reminder five seconds later; the alert links to airplane mode settings.
+- Offers a shortcut to Android's wireless settings for USB tethering.
 - Checks the public GitHub Releases page and can open Android's APK installer for a newer release.
 - Uses a dark interface with green status text.
 
 The byte counter reports packet data observed by the filter. It is an estimate of blocked traffic, not a measurement of exact mobile data saved.
+The speed check uses Cloudflare's public download measurement endpoint. At 250 KB every five minutes, continuous use can consume about 72 MB of mobile data per day.
 
 ## Limits to know
 
@@ -19,7 +25,8 @@ This app cannot increase the speed of a mobile tower or change a carrier data pl
 
 Android's local VPN filter applies to the selected apps on the phone. USB tethering is managed by Android system components, so this app does not promise that computer traffic will bypass the filter on every phone. Test USB tethering on your own device before relying on it. Android permits one active VPN at a time; starting USB Boost may stop another VPN.
 
-The app does not auto-start when USB tethering begins. Start and stop the filter in the app so you can see when selected apps lose internet access.
+Android requires the user to enable USB tethering in system settings. This app cannot reliably switch USB tethering on or auto-start the filter when a cable is connected on ordinary, non-rooted phones.
+The app also cannot switch airplane mode. When a speed check reaches 5–10 MB/s, it sends a sound notification. You can open airplane mode settings yourself and use the five-second reminder to remember to switch it back off.
 
 ## Build
 

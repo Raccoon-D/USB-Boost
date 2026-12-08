@@ -3,6 +3,8 @@ package dev.raccoond.usbboost;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ResolveInfo;
@@ -57,15 +59,19 @@ public class MainActivity extends Activity {
     private SharedPreferences preferences;
     private TextView statusView;
     private TextView counterView;
+    private TextView speedView;
     private TextView selectionHint;
     private Button toggleButton;
     private LinearLayout appList;
+    private TrafficChartView chartView;
+    private final ArrayList<String> availablePackages = new ArrayList<>();
     private boolean checkingUpdate;
 
     private final Runnable refreshTask = new Runnable() {
         @Override
         public void run() {
             refreshStatus();
+            refreshGraph();
             checkPendingDownload();
             handler.postDelayed(this, 1000);
         }
@@ -78,6 +84,7 @@ public class MainActivity extends Activity {
         buildScreen();
         populateApps();
         refreshStatus();
+        requestNotificationPermissionIfNeeded();
     }
 
     @Override
@@ -125,16 +132,40 @@ public class MainActivity extends Activity {
 
         statusView = makeText("ФІЛЬТР ВИМКНЕНО", 16, 0xFFFFD166, true, true);
         statusCard.addView(statusView, matchWrap());
-        counterView = makeText("Перехоплено пакетів: 0 B", 13, 0xFFD6E7DB, true, false);
+        counterView = makeText("Заблоковано: 0 B", 13, 0xFFD6E7DB, true, false);
         LinearLayout.LayoutParams counterParams = matchWrap();
         counterParams.topMargin = dp(8);
         statusCard.addView(counterView, counterParams);
+        speedView = makeText("ШВИДКІСТЬ: перший тест через 5 хв", 12,
+                0xFF8DAE9A, true, false);
+        LinearLayout.LayoutParams speedParams = matchWrap();
+        speedParams.topMargin = dp(6);
+        statusCard.addView(speedView, speedParams);
+
+        TextView graphTitle = makeText("ЗАБЛОКОВАНИЙ ТРАФІК  //  ОСТАННІ 5 ХВ", 12,
+                0xFF39FF88, true, true);
+        LinearLayout.LayoutParams graphTitleParams = matchWrap();
+        graphTitleParams.topMargin = dp(14);
+        page.addView(graphTitle, graphTitleParams);
+
+        chartView = new TrafficChartView(this);
+        chartView.setBackground(rounded(0xFF0B1710, 0xFF245C37));
+        LinearLayout.LayoutParams graphParams = matchWrap();
+        graphParams.height = dp(112);
+        graphParams.topMargin = dp(6);
+        page.addView(chartView, graphParams);
 
         toggleButton = makeButton("УВІМКНУТИ ФІЛЬТР", true);
         LinearLayout.LayoutParams toggleParams = matchWrap();
         toggleParams.topMargin = dp(16);
         page.addView(toggleButton, toggleParams);
         toggleButton.setOnClickListener(view -> toggleFilter());
+
+        Button tetherSettingsButton = makeButton("НАЛАШТУВАННЯ USB-МОДЕМА", false);
+        LinearLayout.LayoutParams tetherSettingsParams = matchWrap();
+        tetherSettingsParams.topMargin = dp(8);
+        page.addView(tetherSettingsButton, tetherSettingsParams);
+        tetherSettingsButton.setOnClickListener(view -> openTetherSettings());
 
         TextView section = makeText("ОБЕРИ ПРОГРАМИ ДЛЯ БЛОКУВАННЯ", 13,
                 0xFF39FF88, true, true);
@@ -147,6 +178,12 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams hintParams = matchWrap();
         hintParams.topMargin = dp(5);
         page.addView(selectionHint, hintParams);
+
+        Button selectAllButton = makeButton("ВИБРАТИ ВСІ ПРОГРАМИ", false);
+        LinearLayout.LayoutParams selectAllParams = matchWrap();
+        selectAllParams.topMargin = dp(8);
+        page.addView(selectAllButton, selectAllParams);
+        selectAllButton.setOnClickListener(view -> selectAllApps());
 
         appList = new LinearLayout(this);
         appList.setOrientation(LinearLayout.VERTICAL);
@@ -167,13 +204,33 @@ public class MainActivity extends Activity {
 
         TextView note = makeText(
                 "Фільтр зупиняє інтернет лише у вибраних програмах телефону. "
-                        + "Швидкість мережі оператора він не збільшує.",
+                        + "Швидкість мережі оператора він не збільшує. "
+                        + "При 5–10 МБ/с буде звукове сповіщення; режим польоту вимикай вручну "
+                        + "після 5 секунд. USB-модем також потрібно ввімкнути в налаштуваннях. "
+                        + "Швидкий тест: 250 KB кожні 5 хв (~72 MB/день без перерв).",
                 11, 0xFF8DAE9A, false, false);
         LinearLayout.LayoutParams noteParams = matchWrap();
         noteParams.topMargin = dp(10);
         page.addView(note, noteParams);
 
         setContentView(page);
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 43);
+        }
+    }
+
+    private void openTetherSettings() {
+        Intent settings = new Intent(Settings.ACTION_WIRELESS_SETTINGS);
+        try {
+            startActivity(settings);
+        } catch (Exception ignored) {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+        }
     }
 
     private void populateApps() {
@@ -183,6 +240,7 @@ public class MainActivity extends Activity {
         List<ResolveInfo> results = getPackageManager().queryIntentActivities(launcherIntent, 0);
         Set<String> selected = selectedPackages();
         List<AppRow> rows = new ArrayList<>();
+        availablePackages.clear();
 
         for (ResolveInfo result : results) {
             if (result.activityInfo == null || result.activityInfo.applicationInfo == null) {
@@ -210,6 +268,7 @@ public class MainActivity extends Activity {
             if (!added.add(row.packageName)) {
                 continue;
             }
+            availablePackages.add(row.packageName);
             CheckBox checkBox = new CheckBox(this);
             checkBox.setText(row.label + "\n" + row.packageName);
             checkBox.setTextColor(0xFFE4F2E8);
@@ -230,6 +289,18 @@ public class MainActivity extends Activity {
             appList.addView(checkBox, matchWrap());
         }
         refreshStatus();
+    }
+
+    private void selectAllApps() {
+        if (availablePackages.isEmpty()) {
+            Toast.makeText(this, "Не знайшов програм для вибору.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        preferences.edit().putStringSet(PREF_BLOCKED,
+                new HashSet<>(availablePackages)).apply();
+        populateApps();
+        Toast.makeText(this, "Вибрано всі показані програми: "
+                + availablePackages.size(), Toast.LENGTH_SHORT).show();
     }
 
     private void toggleFilter() {
@@ -299,11 +370,45 @@ public class MainActivity extends Activity {
         toggleButton.setText(running ? "ЗУПИНИТИ ФІЛЬТР" : "УВІМКНУТИ ФІЛЬТР");
         long bytes = preferences.getLong("blocked_bytes", 0L);
         counterView.setText("Обсяг заблокованих пакетів: " + formatBytes(bytes));
+        long speed = preferences.getLong("last_speed_bytes_per_second", -1L);
+        long lastSpeedTestAt = preferences.getLong("last_speed_test_at", 0L);
+        long testBytes = preferences.getLong("speed_test_bytes_total", 0L);
+        if (lastSpeedTestAt == 0L) {
+            speedView.setText(running
+                    ? "ШВИДКІСТЬ: перший тест через 5 хв"
+                    : "ШВИДКІСТЬ: увімкни фільтр для тесту");
+        } else if (!preferences.getBoolean("last_speed_test_ok", false)) {
+            speedView.setText("ШВИДКІСТЬ: останній тест не вдався  ·  дані: "
+                    + formatBytes(testBytes));
+        } else {
+            speedView.setText(String.format(Locale.getDefault(),
+                    "ЗАВАНТАЖЕННЯ: %.2f MB/s  ·  тестові дані: %s",
+                    speed / 1_000_000.0, formatBytes(testBytes)));
+        }
         int selected = selectedPackages().size();
         selectionHint.setText(selected == 0
                 ? "Поки не вибрано жодної програми."
                 : "Вибрано програм: " + selected
                         + (running ? "  ·  зміни застосуються після перезапуску фільтра." : ""));
+    }
+
+    private void refreshGraph() {
+        if (chartView == null) {
+            return;
+        }
+        ArrayList<Long> samples = new ArrayList<>();
+        long cutoff = System.currentTimeMillis() - 5 * 60 * 1000L;
+        try {
+            JSONArray history = new JSONArray(preferences.getString("traffic_history", "[]"));
+            for (int i = 0; i < history.length(); i++) {
+                JSONObject sample = history.optJSONObject(i);
+                if (sample != null && sample.optLong("t", 0L) >= cutoff) {
+                    samples.add(sample.optLong("b", 0L));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        chartView.setSamples(samples);
     }
 
     private Set<String> selectedPackages() {
