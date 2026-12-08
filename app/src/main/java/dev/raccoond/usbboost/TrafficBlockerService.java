@@ -22,7 +22,10 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -49,8 +52,23 @@ public class TrafficBlockerService extends VpnService {
     private ScheduledExecutorService speedScheduler;
     private final AtomicLong capturedBytes = new AtomicLong();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private int notificationFrame;
     private volatile boolean stopping;
     private SharedPreferences preferences;
+
+    private final Runnable notificationPulse = new Runnable() {
+        @Override
+        public void run() {
+            if (stopping || !preferences.getBoolean("filter_running", false)) {
+                return;
+            }
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.notify(NOTIFICATION_ID, buildRunningNotification());
+            }
+            mainHandler.postDelayed(this, 1800L);
+        }
+    };
 
     @Override
     public void onCreate() {
@@ -119,22 +137,29 @@ public class TrafficBlockerService extends VpnService {
     }
 
     private void startAsForeground() {
-        PendingIntent openApp = PendingIntent.getActivity(
-                this, 0, new Intent(this, MainActivity.class),
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_upload)
-                .setContentTitle("USB Boost увімкнений")
-                .setContentText("Фільтрує інтернет вибраних програм телефону")
-                .setContentIntent(openApp)
-                .setOngoing(true)
-                .build();
+        Notification notification = buildRunningNotification();
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIFICATION_ID, notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
+    }
+
+    private Notification buildRunningNotification() {
+        String[] frames = {"[■□□□]", "[□■□□]", "[□□■□]", "[□□□■]"};
+        String frame = frames[notificationFrame++ % frames.length];
+        PendingIntent openApp = PendingIntent.getActivity(
+                this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentTitle("USB BOOST // NET GUARD ONLINE")
+                .setContentText("PACKET FILTER " + frame + "  ::  LIVE")
+                .setProgress(0, 0, true)
+                .setContentIntent(openApp)
+                .setOngoing(true)
+                .build();
     }
 
     private void startReader() {
@@ -162,6 +187,7 @@ public class TrafficBlockerService extends VpnService {
             } finally {
                 capturedBytes.set(bytes);
                 preferences.edit().putLong("blocked_bytes", bytes).apply();
+                recordTrafficSample();
             }
         }, "USBBoostPacketDropper");
         readerThread.start();
@@ -171,12 +197,14 @@ public class TrafficBlockerService extends VpnService {
         statsScheduler = Executors.newSingleThreadScheduledExecutor();
         statsScheduler.scheduleAtFixedRate(this::recordTrafficSample,
                 5, 5, TimeUnit.SECONDS);
+        mainHandler.removeCallbacks(notificationPulse);
+        mainHandler.postDelayed(notificationPulse, 1200L);
         speedScheduler = Executors.newSingleThreadScheduledExecutor();
         speedScheduler.scheduleAtFixedRate(this::runSpeedTest,
                 5, 5, TimeUnit.MINUTES);
     }
 
-    private void recordTrafficSample() {
+    private synchronized void recordTrafficSample() {
         long now = System.currentTimeMillis();
         long total = capturedBytes.get();
         long previous = preferences.getLong("sample_last_bytes", 0L);
@@ -203,16 +231,55 @@ public class TrafficBlockerService extends VpnService {
         while (recent.length() > 60) {
             recent.remove(0);
         }
+        long lifetimeTotal = preferences.getLong("lifetime_blocked_bytes", 0L) + delta;
+        JSONArray dailyHistory;
+        try {
+            dailyHistory = new JSONArray(
+                    preferences.getString("blocked_daily_history", "[]"));
+        } catch (Exception ignored) {
+            dailyHistory = new JSONArray();
+        }
+        if (delta > 0) {
+            String day = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(now));
+            JSONArray updatedDailyHistory = new JSONArray();
+            boolean foundToday = false;
+            for (int i = 0; i < dailyHistory.length(); i++) {
+                JSONObject entry = dailyHistory.optJSONObject(i);
+                if (entry == null) {
+                    continue;
+                }
+                if (day.equals(entry.optString("d"))) {
+                    try {
+                        updatedDailyHistory.put(new JSONObject()
+                                .put("d", day)
+                                .put("b", entry.optLong("b", 0L) + delta));
+                    } catch (JSONException ignored) {
+                    }
+                    foundToday = true;
+                } else {
+                    updatedDailyHistory.put(entry);
+                }
+            }
+            if (!foundToday) {
+                try {
+                    updatedDailyHistory.put(new JSONObject().put("d", day).put("b", delta));
+                } catch (JSONException ignored) {
+                }
+            }
+            dailyHistory = updatedDailyHistory;
+        }
+
         preferences.edit()
                 .putLong("sample_last_bytes", total)
                 .putString("traffic_history", recent.toString())
+                .putLong("lifetime_blocked_bytes", lifetimeTotal)
+                .putString("blocked_daily_history", dailyHistory.toString())
                 .apply();
     }
 
     private void runSpeedTest() {
         HttpURLConnection connection = null;
         long received = 0L;
-        long start = System.nanoTime();
         try {
             URL url = new URL("https://speed.cloudflare.com/__down?bytes=250000");
             connection = (HttpURLConnection) url.openConnection();
@@ -221,9 +288,11 @@ public class TrafficBlockerService extends VpnService {
             connection.setReadTimeout(15000);
             connection.setUseCaches(false);
             connection.setRequestProperty("User-Agent", "USB-Boost-Android");
+            connection.setRequestProperty("Accept-Encoding", "identity");
             if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
                 throw new IllegalStateException("Speed test endpoint did not return 200.");
             }
+            long start = System.nanoTime();
             byte[] buffer = new byte[8192];
             try (InputStream input = connection.getInputStream()) {
                 int count;
@@ -342,6 +411,7 @@ public class TrafficBlockerService extends VpnService {
             statsScheduler.shutdownNow();
             statsScheduler = null;
         }
+        mainHandler.removeCallbacks(notificationPulse);
         if (speedScheduler != null) {
             speedScheduler.shutdownNow();
             speedScheduler = null;

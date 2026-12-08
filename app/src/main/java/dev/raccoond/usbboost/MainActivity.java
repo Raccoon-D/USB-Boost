@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.Manifest;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -39,12 +41,17 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.Collator;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public class MainActivity extends Activity {
@@ -63,10 +70,19 @@ public class MainActivity extends Activity {
     private TextView counterView;
     private TextView speedView;
     private TextView selectionHint;
+    private TextView terminalView;
+    private TextView lifetimeTotalView;
     private Button toggleButton;
     private LinearLayout appList;
     private TrafficChartView chartView;
+    private TrafficChartView dailyChartView;
+    private ObjectAnimator statusPulseAnimator;
     private final ArrayList<String> availablePackages = new ArrayList<>();
+    private final ArrayList<String> terminalLines = new ArrayList<>();
+    private boolean terminalInitialized;
+    private boolean terminalLastRunning;
+    private long lastTerminalLogAt;
+    private int terminalFrame;
     private boolean checkingUpdate;
 
     private final Runnable refreshTask = new Runnable() {
@@ -74,6 +90,7 @@ public class MainActivity extends Activity {
         public void run() {
             refreshStatus();
             refreshGraph();
+            refreshDailyGraph();
             checkPendingDownload();
             handler.postDelayed(this, 1000);
         }
@@ -105,10 +122,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         handler.removeCallbacks(refreshTask);
+        stopStatusPulse();
         super.onPause();
     }
 
     private void buildScreen() {
+        ScrollView screenScroll = new ScrollView(this);
+        screenScroll.setFillViewport(false);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(20), dp(18), dp(20), dp(16));
@@ -118,7 +138,7 @@ public class MainActivity extends Activity {
         logo.setLetterSpacing(0.12f);
         page.addView(logo, matchWrap());
 
-        TextView subtitle = makeText("LOCAL TRAFFIC FIREWALL  //  V1.0.0", 11,
+        TextView subtitle = makeText("NET_GUARD  //  LOCAL VPN  //  TERMINAL MODE", 11,
                 0xFF8DAE9A, true, false);
         LinearLayout.LayoutParams subtitleParams = matchWrap();
         subtitleParams.topMargin = dp(4);
@@ -144,7 +164,17 @@ public class MainActivity extends Activity {
         speedParams.topMargin = dp(6);
         statusCard.addView(speedView, speedParams);
 
-        TextView graphTitle = makeText("ЗАБЛОКОВАНИЙ ТРАФІК  //  ОСТАННІ 5 ХВ", 12,
+        terminalView = makeText("USBBOOST@ANDROID:~$ boot --wait", 10,
+                0xFF39FF88, true, false);
+        terminalView.setPadding(dp(9), dp(7), dp(9), dp(7));
+        terminalView.setMaxLines(4);
+        terminalView.setBackground(rounded(0xFF06100A, 0xFF183E27));
+        LinearLayout.LayoutParams terminalParams = matchWrap();
+        terminalParams.height = dp(64);
+        terminalParams.topMargin = dp(10);
+        statusCard.addView(terminalView, terminalParams);
+
+        TextView graphTitle = makeText("LIVE TRACE  //  ОСТАННІ 5 ХВ", 12,
                 0xFF39FF88, true, true);
         LinearLayout.LayoutParams graphTitleParams = matchWrap();
         graphTitleParams.topMargin = dp(14);
@@ -153,9 +183,30 @@ public class MainActivity extends Activity {
         chartView = new TrafficChartView(this);
         chartView.setBackground(rounded(0xFF0B1710, 0xFF245C37));
         LinearLayout.LayoutParams graphParams = matchWrap();
-        graphParams.height = dp(112);
+        graphParams.height = dp(92);
         graphParams.topMargin = dp(6);
         page.addView(chartView, graphParams);
+
+        TextView dailyGraphTitle = makeText("ARCHIVE  //  DROP ЗА ОСТАННІ 30 ДНІВ", 12,
+                0xFF39FF88, true, true);
+        LinearLayout.LayoutParams dailyTitleParams = matchWrap();
+        dailyTitleParams.topMargin = dp(12);
+        page.addView(dailyGraphTitle, dailyTitleParams);
+
+        lifetimeTotalView = makeText("> TOTAL BLOCKED: 0 B", 11,
+                0xFFD6E7DB, true, true);
+        LinearLayout.LayoutParams lifetimeParams = matchWrap();
+        lifetimeParams.topMargin = dp(4);
+        page.addView(lifetimeTotalView, lifetimeParams);
+
+        dailyChartView = new TrafficChartView(this);
+        dailyChartView.setLabels("30 ДНІВ", "СЬОГОДНІ",
+                "ІСТОРІЯ НАКОПИЧУЄТЬСЯ ПІД ЧАС ФІЛЬТРА");
+        dailyChartView.setBackground(rounded(0xFF0B1710, 0xFF245C37));
+        LinearLayout.LayoutParams dailyGraphParams = matchWrap();
+        dailyGraphParams.height = dp(92);
+        dailyGraphParams.topMargin = dp(6);
+        page.addView(dailyChartView, dailyGraphParams);
 
         toggleButton = makeButton("УВІМКНУТИ ФІЛЬТР", true);
         LinearLayout.LayoutParams toggleParams = matchWrap();
@@ -169,7 +220,7 @@ public class MainActivity extends Activity {
         page.addView(tetherSettingsButton, tetherSettingsParams);
         tetherSettingsButton.setOnClickListener(view -> openTetherSettings());
 
-        TextView section = makeText("ОБЕРИ ПРОГРАМИ ДЛЯ БЛОКУВАННЯ", 13,
+        TextView section = makeText("PROCESS FILTER  //  ВИБЕРИ ПРОГРАМИ", 13,
                 0xFF39FF88, true, true);
         LinearLayout.LayoutParams sectionParams = matchWrap();
         sectionParams.topMargin = dp(20);
@@ -189,14 +240,9 @@ public class MainActivity extends Activity {
 
         appList = new LinearLayout(this);
         appList.setOrientation(LinearLayout.VERTICAL);
-        ScrollView listScroll = new ScrollView(this);
-        listScroll.setFillViewport(false);
-        listScroll.addView(appList, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        scrollParams.topMargin = dp(8);
-        page.addView(listScroll, scrollParams);
+        LinearLayout.LayoutParams appListParams = matchWrap();
+        appListParams.topMargin = dp(8);
+        page.addView(appList, appListParams);
 
         Button updateButton = makeButton("ПЕРЕВІРИТИ ОНОВЛЕННЯ", false);
         LinearLayout.LayoutParams updateParams = matchWrap();
@@ -206,6 +252,7 @@ public class MainActivity extends Activity {
 
         TextView note = makeText(
                 "Фільтр зупиняє інтернет лише у вибраних програмах телефону. "
+                        + "Графік рахує перехоплені пакети — це оцінка, не точна економія. "
                         + "Швидкість мережі оператора він не збільшує. "
                         + "При 5–10 МБ/с буде звукове сповіщення; режим польоту вимикай вручну "
                         + "після 5 секунд. USB-модем також потрібно ввімкнути в налаштуваннях. "
@@ -215,7 +262,9 @@ public class MainActivity extends Activity {
         noteParams.topMargin = dp(10);
         page.addView(note, noteParams);
 
-        setContentView(page);
+        screenScroll.addView(page, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setContentView(screenScroll);
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -369,9 +418,14 @@ public class MainActivity extends Activity {
         boolean running = preferences.getBoolean("filter_running", false);
         statusView.setText(running ? "ФІЛЬТР АКТИВНИЙ" : "ФІЛЬТР ВИМКНЕНО");
         statusView.setTextColor(running ? 0xFF39FF88 : 0xFFFFD166);
+        updateStatusPulse(running);
         toggleButton.setText(running ? "ЗУПИНИТИ ФІЛЬТР" : "УВІМКНУТИ ФІЛЬТР");
         long bytes = preferences.getLong("blocked_bytes", 0L);
-        counterView.setText("Обсяг заблокованих пакетів: " + formatBytes(bytes));
+        long lifetimeBytes = preferences.getLong("lifetime_blocked_bytes", bytes);
+        counterView.setText("TOTAL PACKET DROP: " + formatBytes(lifetimeBytes));
+        if (lifetimeTotalView != null) {
+            lifetimeTotalView.setText("> ALL-TIME BLOCKED :: " + formatBytes(lifetimeBytes));
+        }
         long speed = preferences.getLong("last_speed_bytes_per_second", -1L);
         long lastSpeedTestAt = preferences.getLong("last_speed_test_at", 0L);
         long testBytes = preferences.getLong("speed_test_bytes_total", 0L);
@@ -392,6 +446,7 @@ public class MainActivity extends Activity {
                 ? "Поки не вибрано жодної програми."
                 : "Вибрано програм: " + selected
                         + (running ? "  ·  зміни застосуються після перезапуску фільтра." : ""));
+        refreshTerminal(running, bytes, selected);
     }
 
     private void refreshGraph() {
@@ -411,6 +466,93 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         chartView.setSamples(samples);
+    }
+
+    private void refreshDailyGraph() {
+        if (dailyChartView == null) {
+            return;
+        }
+        Map<String, Long> totalsByDay = new HashMap<>();
+        try {
+            JSONArray history = new JSONArray(
+                    preferences.getString("blocked_daily_history", "[]"));
+            for (int i = 0; i < history.length(); i++) {
+                JSONObject entry = history.optJSONObject(i);
+                if (entry != null) {
+                    totalsByDay.put(entry.optString("d"), entry.optLong("b", 0L));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        SimpleDateFormat formatter = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        Calendar day = Calendar.getInstance();
+        ArrayList<Long> dailySamples = new ArrayList<>();
+        for (int ago = 29; ago >= 0; ago--) {
+            Calendar sampleDay = (Calendar) day.clone();
+            sampleDay.add(Calendar.DAY_OF_YEAR, -ago);
+            String key = formatter.format(new Date(sampleDay.getTimeInMillis()));
+            dailySamples.add(totalsByDay.getOrDefault(key, 0L));
+        }
+        dailyChartView.setSamples(dailySamples);
+    }
+
+    private void refreshTerminal(boolean running, long sessionBytes, int selectedApps) {
+        if (terminalView == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!terminalInitialized) {
+            terminalLines.add("> BOOT :: USBBOOST / NET_GUARD");
+            terminalLines.add(running
+                    ? "> VPN_TUNNEL :: ACTIVE"
+                    : "> WAITING :: FILTER START");
+            terminalLastRunning = running;
+            terminalInitialized = true;
+            lastTerminalLogAt = now;
+        } else if (terminalLastRunning != running) {
+            terminalLines.add(running
+                    ? "> VPN_TUNNEL :: ACTIVE | APPS=" + selectedApps
+                    : "> VPN_TUNNEL :: STOPPED");
+            terminalLastRunning = running;
+            lastTerminalLogAt = now;
+        } else if (running && now - lastTerminalLogAt >= 5000L) {
+            terminalLines.add("> PACKET_DROP :: " + formatBytes(sessionBytes));
+            lastTerminalLogAt = now;
+        }
+        while (terminalLines.size() > 3) {
+            terminalLines.remove(0);
+        }
+
+        String[] frames = {"[####....]", "[.####...]", "[..####..]", "[...####.]"};
+        StringBuilder output = new StringBuilder();
+        for (String line : terminalLines) {
+            output.append(line).append('\n');
+        }
+        output.append("usbboost@android:~$ filter ")
+                .append(running ? "--live " + frames[terminalFrame++ % frames.length] : "--idle ▌");
+        terminalView.setText(output.toString());
+    }
+
+    private void updateStatusPulse(boolean running) {
+        if (running && statusPulseAnimator == null) {
+            statusPulseAnimator = ObjectAnimator.ofFloat(statusView, "alpha", 1f, 0.48f, 1f);
+            statusPulseAnimator.setDuration(1300L);
+            statusPulseAnimator.setRepeatCount(ValueAnimator.INFINITE);
+            statusPulseAnimator.start();
+        } else if (!running) {
+            stopStatusPulse();
+        }
+    }
+
+    private void stopStatusPulse() {
+        if (statusPulseAnimator != null) {
+            statusPulseAnimator.cancel();
+            statusPulseAnimator = null;
+        }
+        if (statusView != null) {
+            statusView.setAlpha(1f);
+        }
     }
 
     private Set<String> selectedPackages() {

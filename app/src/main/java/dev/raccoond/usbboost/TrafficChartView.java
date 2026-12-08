@@ -14,6 +14,9 @@ public class TrafficChartView extends View {
     private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private List<Long> samples = new ArrayList<>();
+    private String leftLabel = "5 хв";
+    private String rightLabel = "ЗАРАЗ";
+    private String emptyMessage = "Увімкни фільтр, щоб бачити трафік";
 
     public TrafficChartView(Context context) {
         super(context);
@@ -41,6 +44,13 @@ public class TrafficChartView extends View {
         invalidate();
     }
 
+    public void setLabels(String left, String right, String empty) {
+        leftLabel = left;
+        rightLabel = right;
+        emptyMessage = empty;
+        invalidate();
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
@@ -55,14 +65,15 @@ public class TrafficChartView extends View {
             float y = top + chartHeight * line / 3f;
             canvas.drawLine(left, y, right, y, gridPaint);
         }
-        canvas.drawText("5 хв", left, getHeight() - dp(3), textPaint);
-        canvas.drawText("ЗАРАЗ", right - dp(32), getHeight() - dp(3), textPaint);
+        canvas.drawText(leftLabel, left, getHeight() - dp(3), textPaint);
+        canvas.drawText(rightLabel,
+                Math.max(left, right - textPaint.measureText(rightLabel)),
+                getHeight() - dp(3), textPaint);
 
         if (samples.isEmpty()) {
             textPaint.setTextSize(dp(10));
-            String empty = "Увімкни фільтр, щоб бачити трафік";
-            float textWidth = textPaint.measureText(empty);
-            canvas.drawText(empty, Math.max(left, (getWidth() - textWidth) / 2f),
+            float textWidth = textPaint.measureText(emptyMessage);
+            canvas.drawText(emptyMessage, Math.max(left, (getWidth() - textWidth) / 2f),
                     top + chartHeight / 2f, textPaint);
             textPaint.setTextSize(dp(9));
             return;
