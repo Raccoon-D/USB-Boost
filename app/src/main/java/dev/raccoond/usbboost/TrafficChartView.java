@@ -26,7 +26,8 @@ public class TrafficChartView extends View {
     }
 
     private void init() {
-        setPadding(dp(12), dp(10), dp(12), dp(8));
+        setPadding(Math.round(dp(12)), Math.round(dp(10)),
+                Math.round(dp(12)), Math.round(dp(8)));
         gridPaint.setColor(0xFF1C3827);
         gridPaint.setStrokeWidth(dp(1));
         barPaint.setColor(0xFF39FF88);

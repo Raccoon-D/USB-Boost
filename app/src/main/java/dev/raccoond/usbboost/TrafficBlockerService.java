@@ -38,6 +38,7 @@ public class TrafficBlockerService extends VpnService {
     public static final String EXTRA_PACKAGES = "blocked_packages";
     private static final String CHANNEL_ID = "usb_boost_firewall";
     private static final String ALERT_CHANNEL_ID = "usb_boost_speed_alerts";
+    private static final String QUIET_CHANNEL_ID = "usb_boost_quiet_reminders";
     private static final int NOTIFICATION_ID = 7351;
     private static final int SPEED_NOTIFICATION_ID = 7352;
     private static final int REMINDER_NOTIFICATION_ID = 7353;
@@ -265,15 +266,20 @@ public class TrafficBlockerService extends VpnService {
             NotificationChannel alerts = new NotificationChannel(
                     ALERT_CHANNEL_ID, "USB Boost speed alerts", NotificationManager.IMPORTANCE_HIGH);
             alerts.setDescription("Sounds when download speed is between 5 and 10 MB/s.");
+            NotificationChannel reminders = new NotificationChannel(
+                    QUIET_CHANNEL_ID, "USB Boost quiet reminders", NotificationManager.IMPORTANCE_LOW);
+            reminders.setDescription("Quietly reminds you to switch airplane mode back off.");
             Uri sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
             AudioAttributes audio = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build();
             alerts.setSound(sound, audio);
+            reminders.setSound(null, null);
             NotificationManager manager = getSystemService(NotificationManager.class);
             manager.createNotificationChannel(channel);
             manager.createNotificationChannel(alerts);
+            manager.createNotificationChannel(reminders);
         }
     }
 
@@ -312,11 +318,10 @@ public class TrafficBlockerService extends VpnService {
         PendingIntent settingsPendingIntent = PendingIntent.getActivity(
                 this, 3, openAirplaneSettings,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(this, ALERT_CHANNEL_ID)
+        Notification notification = new Notification.Builder(this, QUIET_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
                 .setContentTitle("USB Boost: минуло 5 секунд")
                 .setContentText("Якщо режим польоту увімкнений — вимкни його вручну.")
-                .setSilent(true)
                 .setAutoCancel(true)
                 .addAction(android.R.drawable.ic_menu_manage,
                         "Налаштування", settingsPendingIntent)
