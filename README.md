@@ -10,6 +10,7 @@ USB Boost is an Android app that can block internet access for apps selected on 
 - Leaves unselected apps outside the filter.
 - Shows the number of packet bytes intercepted by the filter.
 - Shows a rolling five-minute graph of blocked traffic.
+- Shows a rolling five-hour graph of HTTPS response time and a manual network test button.
 - Keeps a lifetime packet-drop total and a daily history graph for the last 30 days.
 - Shows a pulsing, indeterminate progress notification while the filter runs, plus a live terminal-style activity log in the app.
 - Runs a 250,000-byte download check every five minutes while the filter is active.
@@ -20,7 +21,7 @@ USB Boost is an Android app that can block internet access for apps selected on 
 
 The charts and byte counter report packet data observed by the filter. They are estimates of traffic discarded for selected phone apps, not a measurement of exact mobile data saved.
 The speed check uses Cloudflare's public download measurement endpoint. At 250 KB every five minutes, continuous use can consume about 72 MB of mobile data per day.
-The displayed response time measures the HTTPS request through the server's first response; it is not an ICMP ping or a packet-loss measurement.
+The displayed response time measures the HTTPS request through the server's first response; it is not an ICMP ping or a packet-loss measurement. The manual test also downloads 250 KB and is available while the filter is running.
 
 ## Limits to know
 

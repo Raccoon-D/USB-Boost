@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.json.JSONArray;
@@ -38,6 +39,7 @@ import org.json.JSONObject;
 public class TrafficBlockerService extends VpnService {
     public static final String ACTION_START = "dev.raccoond.usbboost.START";
     public static final String ACTION_STOP = "dev.raccoond.usbboost.STOP";
+    public static final String ACTION_TEST_SPEED = "dev.raccoond.usbboost.TEST_SPEED";
     public static final String EXTRA_PACKAGES = "blocked_packages";
     private static final String CHANNEL_ID = "usb_boost_firewall";
     private static final String ALERT_CHANNEL_ID = "usb_boost_speed_alerts";
@@ -51,6 +53,7 @@ public class TrafficBlockerService extends VpnService {
     private ScheduledExecutorService statsScheduler;
     private ScheduledExecutorService speedScheduler;
     private final AtomicLong capturedBytes = new AtomicLong();
+    private final AtomicBoolean speedTestRunning = new AtomicBoolean();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private int notificationFrame;
     private volatile boolean stopping;
@@ -79,6 +82,10 @@ public class TrafficBlockerService extends VpnService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_TEST_SPEED.equals(intent.getAction())) {
+            requestSpeedTest();
+            return START_NOT_STICKY;
+        }
         if (intent == null || ACTION_STOP.equals(intent.getAction())) {
             stopFirewall();
             return START_NOT_STICKY;
@@ -278,6 +285,36 @@ public class TrafficBlockerService extends VpnService {
     }
 
     private void runSpeedTest() {
+        if (!speedTestRunning.compareAndSet(false, true)) {
+            return;
+        }
+        preferences.edit().putBoolean("speed_test_running", true).apply();
+        runSpeedTestClaimed();
+    }
+
+    private void requestSpeedTest() {
+        ScheduledExecutorService scheduler = speedScheduler;
+        if (scheduler == null || scheduler.isShutdown()) {
+            Toast.makeText(this, "Увімкни фільтр, щоб запустити тест.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!speedTestRunning.compareAndSet(false, true)) {
+            Toast.makeText(this, "Тест уже виконується.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        preferences.edit().putBoolean("speed_test_running", true).apply();
+        try {
+            scheduler.execute(this::runSpeedTestClaimed);
+            Toast.makeText(this, "Тест мережі запущено · приблизно 250 KB.",
+                    Toast.LENGTH_SHORT).show();
+        } catch (Exception exception) {
+            speedTestRunning.set(false);
+            preferences.edit().putBoolean("speed_test_running", false).apply();
+            Toast.makeText(this, "Не вдалося запустити тест.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void runSpeedTestClaimed() {
         HttpURLConnection connection = null;
         long received = 0L;
         long responseLatencyMs = -1L;
@@ -294,6 +331,7 @@ public class TrafficBlockerService extends VpnService {
             int responseCode = connection.getResponseCode();
             responseLatencyMs = Math.max(0L,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartedAt));
+            recordLatencySample(System.currentTimeMillis(), responseLatencyMs);
             if (responseCode != HttpURLConnection.HTTP_OK) {
                 throw new IllegalStateException("Speed test endpoint did not return 200.");
             }
@@ -331,7 +369,34 @@ public class TrafficBlockerService extends VpnService {
             if (connection != null) {
                 connection.disconnect();
             }
+            speedTestRunning.set(false);
+            preferences.edit().putBoolean("speed_test_running", false).apply();
         }
+    }
+
+    private synchronized void recordLatencySample(long timestamp, long latencyMs) {
+        JSONArray history;
+        try {
+            history = new JSONArray(preferences.getString("latency_history", "[]"));
+        } catch (Exception ignored) {
+            history = new JSONArray();
+        }
+        long cutoff = timestamp - 5 * 60 * 60 * 1000L;
+        JSONArray recent = new JSONArray();
+        for (int i = 0; i < history.length(); i++) {
+            JSONObject sample = history.optJSONObject(i);
+            if (sample != null && sample.optLong("t", 0L) >= cutoff) {
+                recent.put(sample);
+            }
+        }
+        try {
+            recent.put(new JSONObject().put("t", timestamp).put("ms", latencyMs));
+        } catch (JSONException ignored) {
+        }
+        while (recent.length() > 60) {
+            recent.remove(0);
+        }
+        preferences.edit().putString("latency_history", recent.toString()).apply();
     }
 
     private void createNotificationChannel() {

@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
     private Button toggleButton;
     private LinearLayout appList;
     private TrafficChartView chartView;
+    private TrafficChartView latencyChartView;
     private TrafficChartView dailyChartView;
     private ObjectAnimator statusPulseAnimator;
     private final ArrayList<String> availablePackages = new ArrayList<>();
@@ -87,6 +88,7 @@ public class MainActivity extends Activity {
     private boolean terminalInitialized;
     private boolean terminalLastRunning;
     private long lastTerminalLogAt;
+    private long lastChartsUpdatedAt;
     private int terminalFrame;
     private boolean checkingUpdate;
     private volatile boolean extractingUpdate;
@@ -95,8 +97,13 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             refreshStatus();
-            refreshGraph();
-            refreshDailyGraph();
+            long now = System.currentTimeMillis();
+            if (now - lastChartsUpdatedAt >= 5000L) {
+                refreshGraph();
+                refreshLatencyGraph();
+                refreshDailyGraph();
+                lastChartsUpdatedAt = now;
+            }
             checkPendingDownload();
             handler.postDelayed(this, 1000);
         }
@@ -196,6 +203,20 @@ public class MainActivity extends Activity {
         graphParams.topMargin = dp(6);
         page.addView(chartView, graphParams);
 
+        TextView latencyTitle = makeText("RESPONSE TRACE  //  ВІДГУК ЗА 5 ГОДИН", 12,
+                0xFF39FF88, true, true);
+        LinearLayout.LayoutParams latencyTitleParams = matchWrap();
+        latencyTitleParams.topMargin = dp(12);
+        page.addView(latencyTitle, latencyTitleParams);
+
+        latencyChartView = new TrafficChartView(this);
+        latencyChartView.setLabels("5 ГОД", "ЗАРАЗ", "ЧЕКАЮ ПЕРШОГО ТЕСТУ");
+        latencyChartView.setBackground(rounded(0xFF0B1710, 0xFF245C37));
+        LinearLayout.LayoutParams latencyGraphParams = matchWrap();
+        latencyGraphParams.height = dp(82);
+        latencyGraphParams.topMargin = dp(6);
+        page.addView(latencyChartView, latencyGraphParams);
+
         TextView dailyGraphTitle = makeText("ARCHIVE  //  DROP ЗА ОСТАННІ 30 ДНІВ", 12,
                 0xFF39FF88, true, true);
         LinearLayout.LayoutParams dailyTitleParams = matchWrap();
@@ -228,6 +249,18 @@ public class MainActivity extends Activity {
         tetherSettingsParams.topMargin = dp(8);
         page.addView(tetherSettingsButton, tetherSettingsParams);
         tetherSettingsButton.setOnClickListener(view -> openTetherSettings());
+
+        Button testNowButton = makeButton("ТЕСТ МЕРЕЖІ ЗАРАЗ", false);
+        LinearLayout.LayoutParams testNowParams = matchWrap();
+        testNowParams.topMargin = dp(8);
+        page.addView(testNowButton, testNowParams);
+        testNowButton.setOnClickListener(view -> runNetworkTestNow());
+
+        Button networkTipsButton = makeButton("ПОРАДИ ДЛЯ СТАБІЛЬНОЇ МЕРЕЖІ", false);
+        LinearLayout.LayoutParams networkTipsParams = matchWrap();
+        networkTipsParams.topMargin = dp(8);
+        page.addView(networkTipsButton, networkTipsParams);
+        networkTipsButton.setOnClickListener(view -> showNetworkTips());
 
         TextView section = makeText("PROCESS FILTER  //  ВИБЕРИ ПРОГРАМИ", 13,
                 0xFF39FF88, true, true);
@@ -290,6 +323,20 @@ public class MainActivity extends Activity {
             startActivity(settings);
         } catch (Exception ignored) {
             startActivity(new Intent(Settings.ACTION_SETTINGS));
+        }
+    }
+
+    private void runNetworkTestNow() {
+        if (!preferences.getBoolean("filter_running", false)) {
+            showUpdateMessage("Спочатку увімкни фільтр. Тест завантажить приблизно 250 KB.");
+            return;
+        }
+        Intent test = new Intent(this, TrafficBlockerService.class);
+        test.setAction(TrafficBlockerService.ACTION_TEST_SPEED);
+        try {
+            startService(test);
+        } catch (Exception exception) {
+            showUpdateMessage("Не вдалося запустити тест мережі.");
         }
     }
 
@@ -446,7 +493,9 @@ public class MainActivity extends Activity {
         long responseLatency = preferences.getLong("last_network_latency_ms", -1L);
         long lastSpeedTestAt = preferences.getLong("last_speed_test_at", 0L);
         long testBytes = preferences.getLong("speed_test_bytes_total", 0L);
-        if (lastSpeedTestAt == 0L) {
+        if (preferences.getBoolean("speed_test_running", false)) {
+            speedView.setText("ТЕСТ МЕРЕЖІ: завантажую близько 250 KB…");
+        } else if (lastSpeedTestAt == 0L) {
             speedView.setText(running
                     ? "ШВИДКІСТЬ: перший тест через 5 хв"
                     : "ШВИДКІСТЬ: увімкни фільтр для тесту");
@@ -484,6 +533,44 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         chartView.setSamples(samples);
+    }
+
+    private void refreshLatencyGraph() {
+        if (latencyChartView == null) {
+            return;
+        }
+        ArrayList<Long> samples = new ArrayList<>();
+        long cutoff = System.currentTimeMillis() - 5 * 60 * 60 * 1000L;
+        try {
+            JSONArray history = new JSONArray(preferences.getString("latency_history", "[]"));
+            for (int i = 0; i < history.length(); i++) {
+                JSONObject sample = history.optJSONObject(i);
+                if (sample != null && sample.optLong("t", 0L) >= cutoff
+                        && sample.optLong("ms", -1L) >= 0L) {
+                    samples.add(sample.optLong("ms", 0L));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        latencyChartView.setSamples(samples);
+    }
+
+    private void showNetworkTips() {
+        new AlertDialog.Builder(this)
+                .setTitle("Стабільність і низький відгук")
+                .setMessage("• Постав телефон там, де мобільний сигнал стабільний.\n"
+                        + "• Підключай його кабелем для передачі даних напряму до ноутбука.\n"
+                        + "• На час гри чи дзвінка постав на паузу великі завантаження.\n"
+                        + "• Для чесного порівняння запусти той самий тест на ноутбуці до й після "
+                        + "зміни налаштувань.\n"
+                        + "• Якщо затримка різко росте під час завантаження через маршрутизатор, "
+                        + "пошукай у ньому SQM із CAKE або FQ-CoDel.\n\n"
+                        + "Показаний відгук — це час HTTPS-запиту до першої відповіді, а не чистий ping.\n\n"
+                        + "USB Boost не змінює налаштування оператора й ноутбука. Фільтр "
+                        + "відкидає пакети вибраних програм телефона; поведінка трафіку ноутбука "
+                        + "залежить від того, як USB-модем працює саме на твоєму телефоні.")
+                .setPositiveButton("Зрозуміло", null)
+                .show();
     }
 
     private void refreshDailyGraph() {
