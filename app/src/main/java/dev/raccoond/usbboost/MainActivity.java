@@ -54,6 +54,8 @@ public class MainActivity extends Activity {
     private static final int REQUEST_INSTALL_PERMISSION = 42;
     private static final String RELEASE_API =
             "https://api.github.com/repos/Raccoon-D/USB-Boost/releases/latest";
+    private static final String ACTIONS_BUILDS_URL =
+            "https://github.com/Raccoon-D/USB-Boost/actions/workflows/android.yml";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences preferences;
@@ -433,8 +435,7 @@ public class MainActivity extends Activity {
                 connection.setRequestProperty("User-Agent", "USB-Boost-Android");
                 int response = connection.getResponseCode();
                 if (response == 404) {
-                    runOnUiThread(() -> showUpdateMessage(
-                            "Релізів поки немає. APK з’явиться після публікації версії."));
+                    runOnUiThread(this::showNoReleaseAvailable);
                     return;
                 }
                 if (response != HttpURLConnection.HTTP_OK) {
@@ -614,6 +615,24 @@ public class MainActivity extends Activity {
                 .setTitle("USB Boost")
                 .setMessage(message)
                 .setPositiveButton("Гаразд", null)
+                .show();
+    }
+
+    private void showNoReleaseAvailable() {
+        new AlertDialog.Builder(this)
+                .setTitle("Релізу поки немає")
+                .setMessage("Тестовий APK можна завантажити зі сторінки збірок GitHub. "
+                        + "Обери останню успішну збірку, відкрий Artifacts і завантаж "
+                        + "USB-Boost-debug.zip. Після розпакування відкрий APK-файл.")
+                .setNegativeButton("Закрити", null)
+                .setPositiveButton("Відкрити збірки", (dialog, which) -> {
+                    Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(ACTIONS_BUILDS_URL));
+                    try {
+                        startActivity(browser);
+                    } catch (Exception exception) {
+                        showUpdateMessage("Не вдалося відкрити сторінку збірок.");
+                    }
+                })
                 .show();
     }
 
