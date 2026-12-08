@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
+import android.net.TrafficStats;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
@@ -58,6 +59,9 @@ public class TrafficBlockerService extends VpnService {
     private int notificationFrame;
     private volatile boolean stopping;
     private SharedPreferences preferences;
+    private long previousDeviceRxBytes = -1L;
+    private long previousDeviceTxBytes = -1L;
+    private long previousDeviceSampleAt;
 
     private final Runnable notificationPulse = new Runnable() {
         @Override
@@ -104,6 +108,9 @@ public class TrafficBlockerService extends VpnService {
 
         stopTunnel();
         capturedBytes.set(0L);
+        previousDeviceRxBytes = TrafficStats.getTotalRxBytes();
+        previousDeviceTxBytes = TrafficStats.getTotalTxBytes();
+        previousDeviceSampleAt = System.currentTimeMillis();
         preferences.edit()
                 .putLong("blocked_bytes", 0L)
                 .putLong("sample_last_bytes", 0L)
@@ -202,7 +209,10 @@ public class TrafficBlockerService extends VpnService {
 
     private void startStatisticsSampler() {
         statsScheduler = Executors.newSingleThreadScheduledExecutor();
-        statsScheduler.scheduleAtFixedRate(this::recordTrafficSample,
+        statsScheduler.scheduleAtFixedRate(() -> {
+            recordTrafficSample();
+            recordDeviceTrafficSample(System.currentTimeMillis());
+        },
                 5, 5, TimeUnit.SECONDS);
         mainHandler.removeCallbacks(notificationPulse);
         mainHandler.postDelayed(notificationPulse, 1200L);
@@ -281,6 +291,57 @@ public class TrafficBlockerService extends VpnService {
                 .putString("traffic_history", recent.toString())
                 .putLong("lifetime_blocked_bytes", lifetimeTotal)
                 .putString("blocked_daily_history", dailyHistory.toString())
+                .apply();
+    }
+
+    private synchronized void recordDeviceTrafficSample(long now) {
+        long currentRxBytes = TrafficStats.getTotalRxBytes();
+        long currentTxBytes = TrafficStats.getTotalTxBytes();
+        if (currentRxBytes < 0L || currentTxBytes < 0L) {
+            preferences.edit()
+                    .putLong("device_rx_bytes_per_second", 0L)
+                    .putLong("device_tx_bytes_per_second", 0L)
+                    .apply();
+            return;
+        }
+
+        long elapsedMs = Math.max(1L, now - previousDeviceSampleAt);
+        long received = previousDeviceRxBytes >= 0L && currentRxBytes >= previousDeviceRxBytes
+                ? currentRxBytes - previousDeviceRxBytes : 0L;
+        long sent = previousDeviceTxBytes >= 0L && currentTxBytes >= previousDeviceTxBytes
+                ? currentTxBytes - previousDeviceTxBytes : 0L;
+        long receivedPerSecond = received * 1000L / elapsedMs;
+        long sentPerSecond = sent * 1000L / elapsedMs;
+
+        JSONArray history;
+        try {
+            history = new JSONArray(preferences.getString("device_traffic_history", "[]"));
+        } catch (Exception ignored) {
+            history = new JSONArray();
+        }
+        long cutoff = now - 5 * 60 * 1000L;
+        JSONArray recent = new JSONArray();
+        for (int i = 0; i < history.length(); i++) {
+            JSONObject sample = history.optJSONObject(i);
+            if (sample != null && sample.optLong("t", 0L) >= cutoff) {
+                recent.put(sample);
+            }
+        }
+        try {
+            recent.put(new JSONObject().put("t", now).put("rx", received).put("tx", sent));
+        } catch (JSONException ignored) {
+        }
+        while (recent.length() > 60) {
+            recent.remove(0);
+        }
+
+        previousDeviceRxBytes = currentRxBytes;
+        previousDeviceTxBytes = currentTxBytes;
+        previousDeviceSampleAt = now;
+        preferences.edit()
+                .putString("device_traffic_history", recent.toString())
+                .putLong("device_rx_bytes_per_second", receivedPerSecond)
+                .putLong("device_tx_bytes_per_second", sentPerSecond)
                 .apply();
     }
 

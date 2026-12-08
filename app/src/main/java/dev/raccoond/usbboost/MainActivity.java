@@ -9,6 +9,7 @@ import android.animation.ValueAnimator;
 import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInstaller;
 import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
@@ -23,6 +24,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -63,6 +65,7 @@ public class MainActivity extends Activity {
     private static final String PREF_BLOCKED = "blocked_packages";
     private static final int REQUEST_VPN = 41;
     private static final int REQUEST_INSTALL_PERMISSION = 42;
+    private static final int REQUEST_INSTALL_APK = 44;
     private static final String RELEASE_API =
             "https://api.github.com/repos/Raccoon-D/USB-Boost/releases/latest";
     private static final String ACTIONS_RUNS_API =
@@ -80,8 +83,13 @@ public class MainActivity extends Activity {
     private Button toggleButton;
     private LinearLayout appList;
     private TrafficChartView chartView;
+    private TrafficChartView throughputChartView;
     private TrafficChartView latencyChartView;
     private TrafficChartView dailyChartView;
+    private TextView throughputRateView;
+    private View systemSection;
+    private View networkSection;
+    private View appsSection;
     private ObjectAnimator statusPulseAnimator;
     private final ArrayList<String> availablePackages = new ArrayList<>();
     private final ArrayList<String> terminalLines = new ArrayList<>();
@@ -100,6 +108,7 @@ public class MainActivity extends Activity {
             long now = System.currentTimeMillis();
             if (now - lastChartsUpdatedAt >= 5000L) {
                 refreshGraph();
+                    refreshThroughputGraph();
                 refreshLatencyGraph();
                 refreshDailyGraph();
                 lastChartsUpdatedAt = now;
@@ -154,11 +163,28 @@ public class MainActivity extends Activity {
         logo.setLetterSpacing(0.12f);
         page.addView(logo, matchWrap());
 
-        TextView subtitle = makeText("NET_GUARD  //  LOCAL VPN  //  TERMINAL MODE", 11,
+        TextView subtitle = makeText("root@usbboost:~$ status --live  //  ANDROID NET CONSOLE", 11,
                 0xFF8DAE9A, true, false);
         LinearLayout.LayoutParams subtitleParams = matchWrap();
         subtitleParams.topMargin = dp(4);
         page.addView(subtitle, subtitleParams);
+
+        LinearLayout menuBar = new LinearLayout(this);
+        menuBar.setOrientation(LinearLayout.HORIZONTAL);
+        menuBar.setPadding(dp(3), dp(3), dp(3), dp(3));
+        menuBar.setBackground(rounded(0xFF06100A, 0xFF245C37));
+        LinearLayout.LayoutParams menuParams = matchWrap();
+        menuParams.topMargin = dp(10);
+        page.addView(menuBar, menuParams);
+        Button systemTab = makeButton("01:SYS", false);
+        Button networkTab = makeButton("02:NET", false);
+        Button appsTab = makeButton("03:APPS", false);
+        addMenuTab(menuBar, systemTab);
+        addMenuTab(menuBar, networkTab);
+        addMenuTab(menuBar, appsTab);
+        systemTab.setOnClickListener(view -> scrollToSection(screenScroll, systemSection));
+        networkTab.setOnClickListener(view -> scrollToSection(screenScroll, networkSection));
+        appsTab.setOnClickListener(view -> scrollToSection(screenScroll, appsSection));
 
         LinearLayout statusCard = new LinearLayout(this);
         statusCard.setOrientation(LinearLayout.VERTICAL);
@@ -167,6 +193,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams cardParams = matchWrap();
         cardParams.topMargin = dp(18);
         page.addView(statusCard, cardParams);
+        systemSection = statusCard;
 
         statusView = makeText("ФІЛЬТР ВИМКНЕНО", 16, 0xFFFFD166, true, true);
         statusCard.addView(statusView, matchWrap());
@@ -190,11 +217,12 @@ public class MainActivity extends Activity {
         terminalParams.topMargin = dp(10);
         statusCard.addView(terminalView, terminalParams);
 
-        TextView graphTitle = makeText("LIVE TRACE  //  ОСТАННІ 5 ХВ", 12,
+        TextView graphTitle = makeText("root@usbboost:~$ netstat --blocked", 12,
                 0xFF39FF88, true, true);
         LinearLayout.LayoutParams graphTitleParams = matchWrap();
         graphTitleParams.topMargin = dp(14);
         page.addView(graphTitle, graphTitleParams);
+        networkSection = graphTitle;
 
         chartView = new TrafficChartView(this);
         chartView.setBackground(rounded(0xFF0B1710, 0xFF245C37));
@@ -202,6 +230,26 @@ public class MainActivity extends Activity {
         graphParams.height = dp(92);
         graphParams.topMargin = dp(6);
         page.addView(chartView, graphParams);
+
+        TextView throughputTitle = makeText("root@usbboost:~$ netstat --device-io", 12,
+                0xFF39FF88, true, true);
+        LinearLayout.LayoutParams throughputTitleParams = matchWrap();
+        throughputTitleParams.topMargin = dp(12);
+        page.addView(throughputTitle, throughputTitleParams);
+
+        throughputChartView = new TrafficChartView(this);
+        throughputChartView.setLabels("5 ХВ", "ЗАРАЗ", "ЛІЧИЛЬНИКИ НЕДОСТУПНІ");
+        throughputChartView.setBackground(rounded(0xFF0B1710, 0xFF245C37));
+        LinearLayout.LayoutParams throughputGraphParams = matchWrap();
+        throughputGraphParams.height = dp(92);
+        throughputGraphParams.topMargin = dp(6);
+        page.addView(throughputChartView, throughputGraphParams);
+
+        throughputRateView = makeText("↓ RX 0 B/s     ↑ TX 0 B/s", 11,
+                0xFF8DAE9A, true, true);
+        LinearLayout.LayoutParams throughputRateParams = matchWrap();
+        throughputRateParams.topMargin = dp(4);
+        page.addView(throughputRateView, throughputRateParams);
 
         TextView latencyTitle = makeText("RESPONSE TRACE  //  ВІДГУК ЗА 5 ГОДИН", 12,
                 0xFF39FF88, true, true);
@@ -262,11 +310,12 @@ public class MainActivity extends Activity {
         page.addView(networkTipsButton, networkTipsParams);
         networkTipsButton.setOnClickListener(view -> showNetworkTips());
 
-        TextView section = makeText("PROCESS FILTER  //  ВИБЕРИ ПРОГРАМИ", 13,
+        TextView section = makeText("root@usbboost:~$ ps --select-apps", 13,
                 0xFF39FF88, true, true);
         LinearLayout.LayoutParams sectionParams = matchWrap();
         sectionParams.topMargin = dp(20);
         page.addView(section, sectionParams);
+        appsSection = section;
 
         selectionHint = makeText("Поки не вибрано жодної програми.", 12,
                 0xFF8DAE9A, false, false);
@@ -294,7 +343,8 @@ public class MainActivity extends Activity {
 
         TextView note = makeText(
                 "Фільтр зупиняє інтернет лише у вибраних програмах телефону. "
-                        + "Графік рахує перехоплені пакети — це оцінка, не точна економія. "
+                        + "RX/TX — загальні лічильники телефона, не лише USB-модем. "
+                        + "Графік блокування рахує перехоплені пакети, це не точна економія. "
                         + "Швидкість мережі оператора він не збільшує. "
                         + "При 5–10 МБ/с буде звукове сповіщення; режим польоту вимикай вручну "
                         + "після 5 секунд. USB-модем також потрібно ввімкнути в налаштуваннях. "
@@ -471,6 +521,31 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Дозволь встановлення для USB Boost у налаштуваннях.",
                         Toast.LENGTH_LONG).show();
             }
+        } else if (requestCode == REQUEST_INSTALL_APK) {
+            if (resultCode == RESULT_OK) {
+                Toast.makeText(this, "Встановлення оновлення завершено.",
+                        Toast.LENGTH_LONG).show();
+            } else {
+                int status = data == null ? -1
+                        : data.getIntExtra(PackageInstaller.EXTRA_STATUS, -1);
+                String detail = data == null ? null
+                        : data.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+                String explanation;
+                if (status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
+                    explanation = "APK конфліктує з уже встановленою версією. Часто це "
+                            + "означає інший ключ підпису.";
+                } else if (status == PackageInstaller.STATUS_FAILURE_INVALID) {
+                    explanation = "Android вважає APK некоректним або підписаним іншим ключем.";
+                } else {
+                    explanation = "Android не завершив встановлення.";
+                }
+                if (detail != null && !detail.trim().isEmpty()) {
+                    explanation += " Деталі: " + detail;
+                } else {
+                    explanation += " Код Android: " + resultCode + ".";
+                }
+                showUpdateMessage(explanation);
+            }
         }
     }
 
@@ -486,6 +561,12 @@ public class MainActivity extends Activity {
         long bytes = preferences.getLong("blocked_bytes", 0L);
         long lifetimeBytes = preferences.getLong("lifetime_blocked_bytes", bytes);
         counterView.setText("TOTAL PACKET DROP: " + formatBytes(lifetimeBytes));
+        if (throughputRateView != null) {
+            long rxRate = preferences.getLong("device_rx_bytes_per_second", 0L);
+            long txRate = preferences.getLong("device_tx_bytes_per_second", 0L);
+            throughputRateView.setText("↓ RX " + formatBytes(rxRate) + "/s"
+                    + "     ↑ TX " + formatBytes(txRate) + "/s");
+        }
         if (lifetimeTotalView != null) {
             lifetimeTotalView.setText("> ALL-TIME BLOCKED :: " + formatBytes(lifetimeBytes));
         }
@@ -533,6 +614,28 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         chartView.setSamples(samples);
+    }
+
+    private void refreshThroughputGraph() {
+        if (throughputChartView == null) {
+            return;
+        }
+        ArrayList<Long> received = new ArrayList<>();
+        ArrayList<Long> sent = new ArrayList<>();
+        long cutoff = System.currentTimeMillis() - 5 * 60 * 1000L;
+        try {
+            JSONArray history = new JSONArray(
+                    preferences.getString("device_traffic_history", "[]"));
+            for (int i = 0; i < history.length(); i++) {
+                JSONObject sample = history.optJSONObject(i);
+                if (sample != null && sample.optLong("t", 0L) >= cutoff) {
+                    received.add(sample.optLong("rx", 0L));
+                    sent.add(sample.optLong("tx", 0L));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        throughputChartView.setSeries(received, sent);
     }
 
     private void refreshLatencyGraph() {
@@ -1059,9 +1162,10 @@ public class MainActivity extends Activity {
         Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE);
         install.setDataAndType(apk, "application/vnd.android.package-archive");
         install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        install.putExtra(Intent.EXTRA_RETURN_RESULT, true);
         try {
             preferences.edit().putBoolean("update_installer_opened", true).apply();
-            startActivity(install);
+            startActivityForResult(install, REQUEST_INSTALL_APK);
         } catch (Exception exception) {
             preferences.edit().putBoolean("update_installer_opened", false).apply();
             showUpdateMessage("Android не зміг відкрити встановлення APK.");
@@ -1122,6 +1226,18 @@ public class MainActivity extends Activity {
         text.setTypeface(mono ? Typeface.MONOSPACE : Typeface.DEFAULT,
                 bold ? Typeface.BOLD : Typeface.NORMAL);
         return text;
+    }
+
+    private void addMenuTab(LinearLayout menu, Button button) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        params.setMargins(dp(2), 0, dp(2), 0);
+        menu.addView(button, params);
+    }
+
+    private void scrollToSection(ScrollView scroll, View target) {
+        if (target != null) {
+            scroll.post(() -> scroll.smoothScrollTo(0, Math.max(0, target.getTop() - dp(10))));
+        }
     }
 
     private Button makeButton(String value, boolean primary) {
