@@ -1,1 +1,48 @@
-# USB-Boost
+# USB Boost
+
+USB Boost is an Android app that can block internet access for apps selected on the phone. It is meant for use while the phone shares mobile data with a computer over USB tethering.
+
+## What this first version does
+
+- Shows launchable apps installed on the phone.
+- Uses Android's local VPN permission to discard network packets from apps you select.
+- Leaves unselected apps outside the filter.
+- Shows the number of packet bytes intercepted by the filter.
+- Checks the public GitHub Releases page and can open Android's APK installer for a newer release.
+- Uses a dark interface with green status text.
+
+The byte counter reports packet data observed by the filter. It is an estimate of blocked traffic, not a measurement of exact mobile data saved.
+
+## Limits to know
+
+This app cannot increase the speed of a mobile tower or change a carrier data plan. Blocking background apps can reduce competition for the phone's connection, but it cannot fix an overloaded carrier network.
+
+Android's local VPN filter applies to the selected apps on the phone. USB tethering is managed by Android system components, so this app does not promise that computer traffic will bypass the filter on every phone. Test USB tethering on your own device before relying on it. Android permits one active VPN at a time; starting USB Boost may stop another VPN.
+
+The app does not auto-start when USB tethering begins. Start and stop the filter in the app so you can see when selected apps lose internet access.
+
+## Build
+
+The GitHub Actions workflow builds a debug APK on pushes to main and stores it as a workflow artifact. Release tags build a signed APK and publish it as usb-boost.apk.
+
+The project uses Android Gradle Plugin 9.5.3 and Gradle 9.6.0. Android's official compatibility table lists Gradle 9.6.0 as the minimum for AGP 9.5.
+
+## Enable signed releases and one-tap update checks
+
+Keep the release signing key private. Do not commit the key or passwords to this public repository.
+
+1. Create a release key named usb-boost-release.jks with alias usb-boost.
+2. In the repository's Settings → Secrets and variables → Actions, add these repository secrets:
+   - USB_BOOST_KEYSTORE_BASE64: the base64 text of the JKS file.
+   - USB_BOOST_STORE_PASSWORD: the keystore password.
+   - USB_BOOST_KEY_ALIAS: usb-boost.
+   - USB_BOOST_KEY_PASSWORD: the key password.
+3. Push a version tag such as v1.0.1. The workflow signs the APK and attaches it to a GitHub Release.
+4. In USB Boost, tap Check updates. Android still asks before installing the APK and may first ask you to allow installs from USB Boost.
+
+On Windows PowerShell, convert the JKS file to base64 for the first secret with:
+
+    [Convert]::ToBase64String([IO.File]::ReadAllBytes("usb-boost-release.jks"))
+
+If the signing key is lost, Android will not accept future releases as in-place updates. Keep a secure backup.
+
